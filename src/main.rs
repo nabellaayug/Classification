@@ -124,6 +124,8 @@ impl<B: Backend>
 pub struct SimpleCNN<B: Backend> {
     conv1: Conv2d<B>,
     conv2: Conv2d<B>, 
+    conv3: Conv2d<B>, 
+    conv4: Conv2d<B>, 
     fc: Linear<B>,
     relu: Relu,
     pool: MaxPool2d, 
@@ -134,16 +136,30 @@ impl<B: Backend> SimpleCNN<B> {
         Self {
             conv1: Conv2dConfig::new([3, 8], [3, 3]).init(device), //in rgb = 3, diharapkan output konvolusi(feature map) = 8
             conv2: Conv2dConfig::new([8, 16], [3, 3]).init(device), //kernel akan digeser 3x3 
-            fc: LinearConfig::new(16 * 54 * 54, num_classes).init(device), // jadi 54 karena input 224 -> conv1 :222 -> pool 112, conv2 -> 109 -> pool 54
+            conv3: Conv2dConfig::new([16, 32], [3, 3]).init(device), //kernel akan digeser 3x3 
+            conv4: Conv2dConfig::new([32, 64], [3, 3]).init(device), //kernel akan digeser 3x3 
+            fc: LinearConfig::new(64 * 51 * 51, num_classes).init(device), // jadi 51 karena input 224 -> conv1 :222 -> pool 111, conv2 -> 109 -> conv3 -> 107 -> Pool2 -> 53, conv4 -> 51
             relu: Relu::new(), //activation untuk mengubah hasil kalkulasi convolutional
             pool: MaxPool2dConfig::new([2, 2]).init(), //untuk mengurangi dimensi x dan y jadi setengah
         }
     }
 
     pub fn forward(&self, x: Tensor<B, 4>) -> Tensor<B, 2> {
+        // Conv1: ekstract fitur (edge, garis) → Relu: membuat data lebih nonliear(data yang tidak tersusun secara berurutan) → Pool: mengecilkan dimensi, mengurangi noise, mempercepat output
         let x = self.pool.forward(self.relu.forward(self.conv1.forward(x)));
-        let x = self.pool.forward(self.relu.forward(self.conv2.forward(x)));
+
+        // Conv2 → Relu tanpa pool karena disini akan belajar tekstur / pola kalau dipool nanti bisa terlalu kecil
+        let x = self.relu.forward(self.conv2.forward(x));
+
+        // Conv3 : channel besar → Relu → Pool untuk mengurangi size dan resiko overfitting
+        let x = self.pool.forward(self.relu.forward(self.conv3.forward(x)));
+
+        // Conv4 : untuk menangkap object → Relu
+        let x = self.relu.forward(self.conv4.forward(x));
+
+        // Flatten then FC
         self.fc.forward(x.flatten(1, 3)) //start  1 karena itu CHW yag untuk mengubah output cnn menjadi bentuk yang bisa dibaca FC
+        //hasil Flatten 166466
     }
 }
 
@@ -158,11 +174,11 @@ fn train_step(
     let loss = CrossEntropyLoss::new(None, &outputs.device()).forward(outputs, labels);
     let loss_val: f32 = loss.clone().into_scalar().elem(); //menyalin loss, jadi skalar agar bisa diakses
 
-    let grads = loss.backward();
+    let grads = loss.backward(); //untuk menghitung gradien (turunan parsial) terhadap semua fungsi loss terhadapt bobot dalam jarinagan
     let grad_params = GradientsParams::from_grads(grads, &*model);
     //gradient : arah dan besar perubahan yang harus dilakukan model agar loss menjadi kecil
 
-    *model = opt.step( 0.001, model.clone(), grad_params); //0.001 tidak terlalu besar takut komputasi lama
+    *model = opt.step( 0.001, model.clone(), grad_params); //0.001 tidak terlalu besar, agar komputasi tidak terlalu lama
 
     loss_val
 }
@@ -205,7 +221,7 @@ fn main() {
     let device = NdArrayDevice::default();
     let classes = ["cat", "dog"];
 
-    let train_data = ImageDataset::new("dataset/train", 224, &classes);
+    let train_data = ImageDataset::new("dataset/train", 224, &classes); //resize 224
     let val_data = ImageDataset::new("dataset/val", 224, &classes);
     let test_data = ImageDataset::new("dataset/test", 224, &classes);
 
@@ -213,8 +229,8 @@ fn main() {
         device: device.clone(),
     };
     let train_loader = DataLoaderBuilder::new(batcher.clone())
-        .batch_size(8) //jumlah sampel data
-        .shuffle(42)
+        .batch_size(1) //jumlah sampel data
+        .shuffle(42) //mengacak urutan sampel sebelum dibagi batch
         .build(train_data);
     let val_loader = DataLoaderBuilder::new(batcher.clone())
         .batch_size(8)
